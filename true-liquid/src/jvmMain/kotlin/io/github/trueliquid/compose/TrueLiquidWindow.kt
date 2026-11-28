@@ -118,9 +118,12 @@ private class TrueLiquidDragRegions(val window: ComposeWindow) {
  * Applies [style] behind this window's Compose content while the effect is in composition.
  * Create the host with Window(transparent = true, undecorated = true). On macOS the default
  * uses the AppKit material. Other desktop platforms keep the host's own translucent background.
+ *
+ * @param windowShadow Enables or disables the macOS window shadow. Pass `null` to use the
+ *   host window's preference. macOS chooses the shadow's opacity, blur, and offset.
  */
 @Composable
-fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle) {
+fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle, windowShadow: Boolean? = true) {
     if (!TrueLiquidNative.isMac) return
     require(isUndecorated && isTransparent) { "True Liquid requires a transparent, undecorated ComposeWindow" }
 
@@ -137,6 +140,7 @@ fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle) {
     }
     val mode = style.mode.withPermission(access)
     val material by rememberUpdatedState(if (mode == style.mode) style else style.copy(mode = mode))
+    val shadow by rememberUpdatedState(windowShadow)
     DisposableEffect(host) {
         val listener = HierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) showing = host.isShowing
@@ -150,16 +154,16 @@ fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle) {
     }
     LaunchedEffect(host, showing, regions) {
         if (!showing) return@LaunchedEffect
-        fun apply(next: TrueLiquidStyle) {
-            TrueLiquidNative.install(host, next, nativeDragEnabled = regions != null)
+        fun apply(next: TrueLiquidStyle, windowShadow: Boolean?) {
+            TrueLiquidNative.install(host, next, nativeDragEnabled = regions != null, windowShadow = windowShadow)
             regions?.sync()
         }
         // AWT and AppKit finish attaching the backing layers during the first window frames.
         repeat(InstallPasses) {
-            apply(material)
+            apply(material, shadow)
             delay(InstallDelayMs)
         }
-        snapshotFlow { material }.collect { apply(it) }
+        snapshotFlow { material to shadow }.collect { (style, windowShadow) -> apply(style, windowShadow) }
     }
 }
 
@@ -168,11 +172,14 @@ fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle) {
  * refracts the desktop. The default [TrueLiquidMode.NativeGlass] uses the AppKit material.
  *
  * - **Optics** — [refraction], [curve] (curvature), [dispersion], [depth].
- * - **Surface** — [frost], [blur], [edge] (rim light), [cornerRadius] in points, [innerShadow], [outerShadow].
+ * - **Surface** — [frost], [blur], [edge] (rim light), [cornerRadius] in points, [innerShadow].
  * - **Color** — [glassAlpha] (glass mix), [tintAlpha], [saturation], [contrast], [luminanceClamp].
  * - **Capture** — [captureScale] (`0.25..1` of backing resolution), [fps] (`15..120` frames per second).
  *
- * Use [TrueLiquidStyle] to share a preset across windows.
+ * Use the [TrueLiquidStyle] overload to share a preset across windows.
+ *
+ * @param windowShadow Enables or disables the macOS window shadow. Pass `null` to use the
+ *   host window's preference. macOS chooses the shadow's opacity, blur, and offset.
  */
 @Composable
 fun ComposeWindow.applyTrueLiquid(
@@ -194,7 +201,6 @@ fun ComposeWindow.applyTrueLiquid(
     blur: Float = windowStyle.blur,
     edge: Float = windowStyle.edge,
     innerShadow: Float = windowStyle.innerShadow,
-    outerShadow: Float = windowStyle.outerShadow,
 
     /* Color · grading */
     saturation: Float = windowStyle.saturation,
@@ -207,18 +213,23 @@ fun ComposeWindow.applyTrueLiquid(
     /* Capture */
     captureScale: Float = windowStyle.captureScale,
     fps: Int = windowStyle.fps,
+
+    /* Window */
+    windowShadow: Boolean? = true,
 ) = applyTrueLiquid(
     TrueLiquidStyle(
         mode = mode,
         refraction = refraction, curve = curve, dispersion = dispersion, depth = depth,
         frost = frost, blur = blur, edge = edge, cornerRadius = cornerRadius,
-        innerShadow = innerShadow, outerShadow = outerShadow,
+        innerShadow = innerShadow,
         glassAlpha = glassAlpha, tintAlpha = tintAlpha, saturation = saturation,
         contrast = contrast, luminanceClamp = luminanceClamp,
         captureScale = captureScale, fps = fps,
-    )
+    ),
+    windowShadow = windowShadow,
 )
 
+/** Creates a glass window with the same [windowShadow] options as [applyTrueLiquid]. */
 @Composable
 fun TrueLiquidWindow(
     title: String,
@@ -230,6 +241,7 @@ fun TrueLiquidWindow(
     alwaysOnTop: Boolean = true,
     resizable: Boolean = true,
     draggable: Boolean = true,
+    windowShadow: Boolean? = true,
     content: @Composable TrueLiquidWindowScope.() -> Unit,
 ) {
     TrueLiquidRuntime.configureProcess()
@@ -249,7 +261,7 @@ fun TrueLiquidWindow(
         }
         val nativeDrag = draggable && TrueLiquidNative.nativePositionDragEnabled
         CompositionLocalProvider(LocalTrueLiquidDragRegions provides dragRegions.takeIf { nativeDrag }) {
-            window.applyTrueLiquid(style)
+            window.applyTrueLiquid(style, windowShadow)
             val access by TrueLiquidPermissions.screenCapturePermission.collectAsState()
             val backend = remember(style.mode, access) { TrueLiquidNative.backendState(style.mode, access) }
             val panel: @Composable () -> Unit = {

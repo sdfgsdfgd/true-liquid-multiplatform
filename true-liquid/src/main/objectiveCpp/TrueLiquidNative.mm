@@ -19,6 +19,7 @@ static NSString * const TrueLiquidTintId = @"local.trueliquid.tint";
 static char TrueLiquidCoordinatorKey;
 static char TrueLiquidRestoreHostKey;
 static char TrueLiquidHostSharingKey;
+static char TrueLiquidHostShadowKey;
 static BOOL TrueLiquidInstrumentationEnabled = NO;
 static BOOL TrueLiquidWindowCaptureVisible = NO;
 static BOOL TrueLiquidNativePositionDragEnabled = NO;
@@ -47,7 +48,6 @@ typedef struct {
     float edge;
     float depth;
     float innerShadow;
-    float outerShadow;
     float cornerRadius;
     float captureScale;
     int fps;
@@ -100,7 +100,6 @@ static TrueLiquidNativeStyle MakeStyle(
     double edge,
     double depth,
     double innerShadow,
-    double outerShadow,
     double cornerRadius,
     double captureScale,
     int fps,
@@ -120,7 +119,6 @@ static TrueLiquidNativeStyle MakeStyle(
     style.edge = ClampFloat(edge, 0.0, 1.0);
     style.depth = ClampFloat(depth, 0.0, 1.0);
     style.innerShadow = ClampFloat(innerShadow, 0.0, 1.0);
-    style.outerShadow = ClampFloat(outerShadow, 0.0, 1.0);
     style.cornerRadius = ClampFloat(cornerRadius, 0.0, 96.0);
     style.captureScale = ClampFloat(captureScale, 0.25, 1.0);
     style.fps = (int)fmin(fmax(fps, 15), 120);
@@ -489,18 +487,6 @@ static void ConfigureLayerTree(NSView *view, CGFloat cornerRadius) {
     }
 }
 
-static void ConfigurePanelShadow(NSView *view, CGFloat cornerRadius, CGFloat outerShadow) {
-    ConfigureLayer(view, cornerRadius);
-    CGFloat strength = fmin(fmax(outerShadow, 0.0), 1.0);
-    view.layer.shadowColor = NSColor.blackColor.CGColor;
-    view.layer.shadowOpacity = 0.77f * strength;
-    view.layer.shadowRadius = 12.0 + 36.0 * strength;
-    view.layer.shadowOffset = CGSizeMake(0.0, -6.0 - 20.0 * strength);
-    CGPathRef shadowPath = CGPathCreateWithRoundedRect(NSRectToCGRect(view.bounds), cornerRadius, cornerRadius, NULL);
-    view.layer.shadowPath = shadowPath;
-    CGPathRelease(shadowPath);
-}
-
 @class TrueLiquidMetalView;
 
 @interface TrueLiquidCaptureOutput : NSObject<SCStreamOutput, SCStreamDelegate>
@@ -811,7 +797,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.wantsLayer = YES;
 
-    _style = MakeStyle(0.50, 0.20, 0.42, 0.68, 0.18, 0.08, 0.02, 1.12, 0.05, 0.20, 0.26, 0.72, 0.42, 0.55, 34.0, 0.78, 60, TrueLiquidModeCaptureShader);
+    _style = MakeStyle(0.50, 0.20, 0.42, 0.68, 0.18, 0.08, 0.02, 1.12, 0.05, 0.20, 0.26, 0.72, 0.42, 34.0, 0.78, 60, TrueLiquidModeCaptureShader);
     _device = MTLCreateSystemDefaultDevice();
     if (_device) CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, _device, nil, &_textureCache);
     _commandQueue = [_device newCommandQueue];
@@ -1294,6 +1280,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     }
     _output = nil;
     FindDirectSubview(self.superview, TrueLiquidGlassId).hidden = NO;
+    if (oldPixelBuffer && self.window.hasShadow) [self.window invalidateShadow];
     if (oldPixelBuffer) CVPixelBufferRelease(oldPixelBuffer);
     [self releaseDragBackdropLatch:@"stop"];
     _streamWidth = 0;
@@ -1502,7 +1489,9 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
         CVPixelBufferRelease(oldPixelBuffer);
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self->_stream == stream) FindDirectSubview(self.superview, TrueLiquidGlassId).hidden = YES;
+            if (self->_stream != stream) return;
+            FindDirectSubview(self.superview, TrueLiquidGlassId).hidden = YES;
+            if (self.window.hasShadow) [self.window invalidateShadow];
         });
     }
     if (oldDragPixelBuffer) CVPixelBufferRelease(oldDragPixelBuffer);
@@ -2023,7 +2012,18 @@ static TrueLiquidCoordinator *CoordinatorForWindow(NSWindow *window) {
     return container ? objc_getAssociatedObject(container, &TrueLiquidCoordinatorKey) : nil;
 }
 
-static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, BOOL nativeDragEnabled) {
+static void ApplyWindowShadow(NSWindow *window, NSView *container, NSNumber *enabled) {
+    NSNumber *previous = objc_getAssociatedObject(container, &TrueLiquidHostShadowKey);
+    if (enabled && !previous) {
+        objc_setAssociatedObject(container, &TrueLiquidHostShadowKey, @(window.hasShadow), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!enabled && previous) {
+        objc_setAssociatedObject(container, &TrueLiquidHostShadowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSNumber *preference = enabled ?: previous;
+    if (preference && window.hasShadow != preference.boolValue) window.hasShadow = preference.boolValue;
+}
+
+static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, BOOL nativeDragEnabled, NSNumber *windowShadow) {
     if (!window) return;
     NSView *content = window.contentView;
     if (!content) return;
@@ -2036,16 +2036,15 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
         container = [[NSView alloc] initWithFrame:composeView.frame];
         container.identifier = TrueLiquidContainerId;
         container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        ConfigurePanelShadow(container, style.cornerRadius, style.outerShadow);
-
-        BOOL opaque = window.opaque, shadow = window.hasShadow, movable = window.movableByWindowBackground;
+        BOOL opaque = window.opaque, movable = window.movableByWindowBackground;
         NSWindowSharingType sharing = window.sharingType;
         objc_setAssociatedObject(container, &TrueLiquidHostSharingKey, @(sharing), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         NSColor *background = window.backgroundColor;
         NSAutoresizingMaskOptions resizing = composeView.autoresizingMask;
         CGFloat radius = composeView.layer.cornerRadius;
         void (^restore)(NSWindow *) = ^(NSWindow *host) {
-            NSRect bounds = host.contentView.bounds;
+            NSView *material = host.contentView;
+            NSRect bounds = material.bounds;
             [composeView removeFromSuperview];
             composeView.frame = bounds;
             composeView.autoresizingMask = resizing;
@@ -2053,7 +2052,8 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
             host.contentView = composeView;
             host.opaque = opaque;
             host.backgroundColor = background;
-            host.hasShadow = shadow;
+            ApplyWindowShadow(host, material, nil);
+            if (host.hasShadow) [host invalidateShadow];
             host.movableByWindowBackground = movable;
             host.sharingType = sharing;
         };
@@ -2069,9 +2069,9 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
 
     window.opaque = NO;
     window.backgroundColor = NSColor.clearColor;
-    window.hasShadow = NO;
     window.movableByWindowBackground = NO;
-    ConfigurePanelShadow(container, style.cornerRadius, style.outerShadow);
+    BOOL shapeChanged = container.layer.cornerRadius != style.cornerRadius;
+    ConfigureLayer(container, style.cornerRadius);
 
     TrueLiquidMetalView *capture = (TrueLiquidMetalView *)FindDirectSubview(container, TrueLiquidCaptureId);
     if (!capture) {
@@ -2089,6 +2089,7 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
         glass = nil;
     }
     if (!glass) {
+        shapeChanged = YES;
         glass = MakeNativeGlassView(container.bounds, style.cornerRadius, style.glassAlpha, style.tintAlpha, forceVisualEffect);
         [container addSubview:glass positioned:NSWindowAbove relativeTo:capture];
     }
@@ -2171,11 +2172,13 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
         objc_setAssociatedObject(container, &TrueLiquidCoordinatorKey, coordinator, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     [coordinator setNativePositionDragEnabled:nativeDragEnabled];
+    ApplyWindowShadow(window, container, windowShadow);
+    if (shapeChanged && window.hasShadow) [window invalidateShadow];
 }
 
-static void InstallOnMain(void *nativePointer, TrueLiquidNativeStyle style, BOOL nativeDragEnabled) {
+static void InstallOnMain(void *nativePointer, TrueLiquidNativeStyle style, BOOL nativeDragEnabled, NSNumber *windowShadow) {
     NSView *resolvedView = nil;
-    InstallWindowOnMain(ResolveWindow(nativePointer, &resolvedView), style, nativeDragEnabled);
+    InstallWindowOnMain(ResolveWindow(nativePointer, &resolvedView), style, nativeDragEnabled, windowShadow);
 }
 
 static void PulseWindowOnMain(NSWindow *window) {
@@ -2293,12 +2296,12 @@ extern "C" void TrueLiquid_install(
     double edge,
     double depth,
     double innerShadow,
-    double outerShadow,
     double cornerRadius,
     double captureScale,
     int fps,
     int mode,
-    int nativeDragEnabled
+    int nativeDragEnabled,
+    int windowShadow
 ) {
     TrueLiquidNativeStyle style = MakeStyle(
         glassAlpha,
@@ -2314,7 +2317,6 @@ extern "C" void TrueLiquid_install(
         edge,
         depth,
         innerShadow,
-        outerShadow,
         cornerRadius,
         captureScale,
         fps,
@@ -2322,7 +2324,7 @@ extern "C" void TrueLiquid_install(
     );
     id target = (__bridge id)nativePointer;
     dispatch_async(dispatch_get_main_queue(), ^{
-        InstallOnMain((__bridge void *)target, style, nativeDragEnabled != 0);
+        InstallOnMain((__bridge void *)target, style, nativeDragEnabled != 0, windowShadow < 0 ? nil : @(windowShadow != 0));
     });
 }
 
@@ -2356,7 +2358,6 @@ extern "C" void TrueLiquid_installWindowNamed(
     double edge,
     double depth,
     double innerShadow,
-    double outerShadow,
     double cornerRadius,
     double captureScale,
     int fps,
@@ -2377,14 +2378,13 @@ extern "C" void TrueLiquid_installWindowNamed(
         edge,
         depth,
         innerShadow,
-        outerShadow,
         cornerRadius,
         captureScale,
         fps,
         mode
     );
     dispatch_async(dispatch_get_main_queue(), ^{
-        InstallWindowOnMain(ApplicationWindowNamed(title), style, nativeDragEnabled != 0);
+        InstallWindowOnMain(ApplicationWindowNamed(title), style, nativeDragEnabled != 0, nil);
     });
 }
 
@@ -2402,7 +2402,6 @@ extern "C" void TrueLiquid_installActiveWindow(
     double edge,
     double depth,
     double innerShadow,
-    double outerShadow,
     double cornerRadius,
     double captureScale,
     int fps,
@@ -2423,13 +2422,12 @@ extern "C" void TrueLiquid_installActiveWindow(
         edge,
         depth,
         innerShadow,
-        outerShadow,
         cornerRadius,
         captureScale,
         fps,
         mode
     );
     dispatch_async(dispatch_get_main_queue(), ^{
-        InstallWindowOnMain(BestApplicationWindow(), style, nativeDragEnabled != 0);
+        InstallWindowOnMain(BestApplicationWindow(), style, nativeDragEnabled != 0, nil);
     });
 }

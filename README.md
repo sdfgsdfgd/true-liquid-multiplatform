@@ -19,7 +19,7 @@ The macOS backend is intentionally stronger than ordinary Compose-only glass bec
 
 ## Status
 
-`0.1.0-alpha05` documents the window extension’s 17 controls under Optics, Surface, Color, and Capture. The macOS window requests Screen Recording access for desktop refraction and uses AppKit blur while waiting.
+`0.1.0-alpha06` uses the macOS window shadow. The macOS window requests Screen Recording access for desktop refraction and uses AppKit blur while waiting.
 
 Platform shape:
 
@@ -42,7 +42,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha05")
+    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha06")
 }
 ```
 
@@ -64,13 +64,14 @@ fun main() = application {
 }
 ```
 
-The extension accepts a `TrueLiquidStyle` preset or any of its 17 numeric parameters as named arguments. Select the Metal capture shader to refract the macOS desktop. It uses ScreenCaptureKit and requires the host's Screen Recording permission.
+The extension accepts a `TrueLiquidStyle` preset or its 16 numeric controls as named arguments. The `windowShadow` flag defaults to `true`. Use `false` to disable the shadow or `null` to follow the host window’s setting. macOS sets the shadow’s opacity, blur, and offset. Select the Metal capture shader to refract the macOS desktop. It uses ScreenCaptureKit and requires the host's Screen Recording permission.
 
 ```kotlin
 window.applyTrueLiquid(
     mode = TrueLiquidMode.CaptureShader,
     refraction = .72f, curve = .80f, dispersion = .32f, depth = .78f,
     frost = .06f, blur = .02f, edge = .4f, innerShadow = .35f,
+    windowShadow = true,
 )
 ```
 
@@ -194,7 +195,6 @@ val style = TrueLiquidDefaults.spotlightStyle(
     edge = 0.32f,
     depth = 0.78f,
     innerShadow = 0.46f,
-    outerShadow = 0f,
     cornerRadius = 34f,
     captureScale = 0.82f,
     fps = 60,

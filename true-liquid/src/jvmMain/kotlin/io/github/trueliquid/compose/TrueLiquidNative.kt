@@ -122,14 +122,15 @@ internal object TrueLiquidNative {
         }
     }
 
-    fun install(window: ComposeWindow, style: TrueLiquidStyle, nativeDragEnabled: Boolean) {
+    fun install(window: ComposeWindow, style: TrueLiquidStyle, nativeDragEnabled: Boolean, windowShadow: Boolean?) {
         EventQueue.invokeLater {
             if (!window.isShowing) return@invokeLater
             // Compose exposes the exact NSWindow. During peer creation the next install pass retries.
             val pointer = window.materialHandle() ?: return@invokeLater
             forceTransparentHost(window)
             instrumentLog("kotlin-install-call", "\"ptr\":\"$pointer\"")
-            lib?.TrueLiquid_install(
+            val api = lib ?: return@invokeLater
+            api.TrueLiquid_install(
                 pointer,
                 style.glassAlpha.coerceIn(0f, 1f).toDouble(),
                 style.tintAlpha.coerceIn(0f, 1f).toDouble(),
@@ -144,12 +145,12 @@ internal object TrueLiquidNative {
                 style.edge.coerceIn(0f, 1f).toDouble(),
                 style.depth.coerceIn(0f, 1f).toDouble(),
                 style.innerShadow.coerceIn(0f, 1f).toDouble(),
-                style.outerShadow.coerceIn(0f, 1f).toDouble(),
                 style.cornerRadius.coerceAtLeast(0f).toDouble(),
                 style.captureScale.coerceIn(0.25f, 1f).toDouble(),
                 style.fps.coerceIn(15, 120),
                 style.mode.nativeCode,
                 nativeDragEnabled.nativeFlag,
+                windowShadow?.nativeFlag ?: -1,
             )
         }
     }
@@ -329,12 +330,12 @@ internal object TrueLiquidNative {
             edge: Double,
             depth: Double,
             innerShadow: Double,
-            outerShadow: Double,
             cornerRadius: Double,
             captureScale: Double,
             fps: Int,
             mode: Int,
             nativeDragEnabled: Int,
+            windowShadow: Int,
         )
         fun TrueLiquid_clear(nativePointer: Pointer)
     }

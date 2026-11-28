@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,7 +77,7 @@ fun main(args: Array<String>) = application {
     var edge by remember { mutableFloatStateOf(defaultStyle.edge) }
     var depth by remember { mutableFloatStateOf(defaultStyle.depth) }
     var innerShadow by remember { mutableFloatStateOf(defaultStyle.innerShadow) }
-    var outerShadow by remember { mutableFloatStateOf(defaultStyle.outerShadow) }
+    var windowShadow by remember { mutableStateOf(true) }
     var cornerRadius by remember { mutableFloatStateOf(defaultStyle.cornerRadius) }
     var captureScale by remember { mutableFloatStateOf(defaultStyle.captureScale) }
     var fps by remember { mutableFloatStateOf(defaultStyle.fps.toFloat()) }
@@ -97,7 +98,6 @@ fun main(args: Array<String>) = application {
         edge = edge,
         depth = depth,
         innerShadow = innerShadow,
-        outerShadow = outerShadow,
         cornerRadius = cornerRadius,
         captureScale = captureScale,
         fps = fps.roundToInt(),
@@ -113,6 +113,7 @@ fun main(args: Array<String>) = application {
         state = windowState,
         onCloseRequest = ::exitApplication,
         style = style,
+        windowShadow = windowShadow,
     ) {
         TrueLiquidSpotlightPanel(
             style = style,
@@ -132,7 +133,8 @@ fun main(args: Array<String>) = application {
             onEdge = { edge = it },
             onDepth = { depth = it },
             onInnerShadow = { innerShadow = it },
-            onOuterShadow = { outerShadow = it },
+            windowShadow = windowShadow,
+            onWindowShadow = { windowShadow = it },
             onCornerRadius = { cornerRadius = it },
             onCaptureScale = { captureScale = it },
             onFps = { fps = it },
@@ -164,7 +166,8 @@ private fun TrueLiquidSpotlightPanel(
     onEdge: (Float) -> Unit,
     onDepth: (Float) -> Unit,
     onInnerShadow: (Float) -> Unit,
-    onOuterShadow: (Float) -> Unit,
+    windowShadow: Boolean,
+    onWindowShadow: (Boolean) -> Unit,
     onCornerRadius: (Float) -> Unit,
     onCaptureScale: (Float) -> Unit,
     onFps: (Float) -> Unit,
@@ -275,9 +278,10 @@ private fun TrueLiquidSpotlightPanel(
                         Control("luminance", style.luminanceClamp, onLuminanceClamp, Modifier.weight(1f))
                         Control("depth", style.depth, onDepth, Modifier.weight(1f))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Control("inner shadow", style.innerShadow, onInnerShadow, Modifier.weight(1f))
-                        Control("outer shadow", style.outerShadow, onOuterShadow, Modifier.weight(1f))
+                        Text("Window shadow", color = Color.White)
+                        Switch(checked = windowShadow, onCheckedChange = onWindowShadow)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RangeControl("scale", style.captureScale, 0.25f, 1f, onCaptureScale, Modifier.weight(1f))

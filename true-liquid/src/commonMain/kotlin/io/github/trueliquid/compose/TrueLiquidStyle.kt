@@ -10,7 +10,7 @@ import androidx.compose.runtime.Immutable
  *   [dispersion] separates the color channels, and [depth] sets apparent thickness.
  * - **Surface** — [frost] and [blur] soften the backdrop. [edge] controls rim light.
  *   [cornerRadius] is the corner radius in logical points on desktop (Compose dp for surfaces).
- *   On macOS, [innerShadow] shades the capture shader’s inside rim and [outerShadow] controls the window shadow.
+ *   On macOS, [innerShadow] shades the capture shader’s inside rim. The window shadow is a host preference.
  * - **Color** — [glassAlpha] mixes the shaded image with the backdrop, or sets AppKit material opacity.
  *   [tintAlpha] adds a dark tint. [saturation] uses `0..2` with `1` neutral and [contrast] uses
  *   `-1..1` with `0` neutral. [luminanceClamp] compresses the brightness range.
@@ -34,7 +34,6 @@ data class TrueLiquidStyle(
     val edge: Float,
     val depth: Float,
     val innerShadow: Float,
-    val outerShadow: Float,
     val cornerRadius: Float,
     val captureScale: Float,
     val fps: Int,
