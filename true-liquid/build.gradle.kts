@@ -17,7 +17,7 @@ base {
 
 kotlin {
     applyDefaultHierarchyTemplate()
-    jvmToolchain(21)
+    jvmToolchain(17)
 
     jvm()
 
@@ -52,7 +52,6 @@ kotlin {
         jvmMain {
             dependsOn(skikoMain)
             dependencies {
-                api(compose.desktop.currentOs)
                 implementation("net.java.dev.jna:jna:5.18.0")
             }
         }
@@ -92,6 +91,7 @@ val buildMacTrueLiquidNative by tasks.registering(Exec::class) {
     outputs.file(nativeOut)
     commandLine(
         "xcrun", "clang++",
+        "-arch", "arm64", "-arch", "x86_64",
         "-x", "objective-c++",
         "-std=c++17",
         "-fobjc-arc",

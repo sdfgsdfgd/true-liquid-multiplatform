@@ -8,7 +8,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.composed
 import androidx.compose.ui.Alignment
@@ -20,7 +25,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
+import io.github.trueliquid.compose.TrueLiquidDefaults.windowStyle
 import kotlinx.coroutines.delay
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
 
 object TrueLiquidRuntime {
     @Volatile
@@ -28,7 +36,7 @@ object TrueLiquidRuntime {
 
     @Synchronized
     fun configureProcess() {
-        if (configured) return
+        if (configured || !TrueLiquidNative.isMac) return
         System.setProperty("compose.interop.blending", "true")
         System.setProperty("sun.awt.noerasebackground", "true")
         System.setProperty("sun.awt.erasebackgroundonresize", "false")
@@ -75,7 +83,7 @@ class TrueLiquidWindowScope internal constructor(
     fun endWindowMove() = TrueLiquidNative.endWindowMove(window)
 }
 
-private class TrueLiquidDragRegions(private val window: ComposeWindow) {
+private class TrueLiquidDragRegions(val window: ComposeWindow) {
     private var nextId = 0
     private val regions = linkedMapOf<Int, Rect>()
 
@@ -101,6 +109,77 @@ private class TrueLiquidDragRegions(private val window: ComposeWindow) {
         TrueLiquidNative.setNativeDragRegions(window, regions.values)
     }
 }
+
+/**
+ * Applies [style] behind this window's Compose content while the effect is in composition.
+ * Create the host with Window(transparent = true, undecorated = true). On macOS the default
+ * uses the AppKit material. Other desktop platforms keep the host's own translucent background.
+ */
+@Composable
+fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle) {
+    if (!TrueLiquidNative.isMac) return
+    require(isUndecorated && isTransparent) { "True Liquid requires a transparent, undecorated ComposeWindow" }
+
+    val host = this
+    val regions = LocalTrueLiquidDragRegions.current?.takeIf { it.window === host }
+    val material by rememberUpdatedState(style)
+    var showing by remember(host) { mutableStateOf(host.isShowing) }
+    DisposableEffect(host) {
+        val listener = HierarchyListener { event ->
+            if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) showing = host.isShowing
+        }
+        host.addHierarchyListener(listener)
+        showing = host.isShowing
+        onDispose {
+            host.removeHierarchyListener(listener)
+            TrueLiquidNative.clear(host)
+        }
+    }
+    LaunchedEffect(host, showing, regions) {
+        if (!showing) return@LaunchedEffect
+        fun apply(next: TrueLiquidStyle) {
+            TrueLiquidNative.install(host, next, nativeDragEnabled = regions != null)
+            regions?.sync()
+        }
+        // AWT and AppKit finish attaching the backing layers during the first window frames.
+        repeat(InstallPasses) {
+            apply(material)
+            delay(InstallDelayMs)
+        }
+        snapshotFlow { material }.collect { apply(it) }
+    }
+}
+
+/** Named controls for the window material. CaptureShader renders the optical parameters against the desktop. */
+@Composable
+fun ComposeWindow.applyTrueLiquid(
+    mode: TrueLiquidMode = windowStyle.mode,
+    glassAlpha: Float = windowStyle.glassAlpha,
+    tintAlpha: Float = windowStyle.tintAlpha,
+    refraction: Float = windowStyle.refraction,
+    curve: Float = windowStyle.curve,
+    dispersion: Float = windowStyle.dispersion,
+    depth: Float = windowStyle.depth,
+    frost: Float = windowStyle.frost,
+    blur: Float = windowStyle.blur,
+    edge: Float = windowStyle.edge,
+    innerShadow: Float = windowStyle.innerShadow,
+    outerShadow: Float = windowStyle.outerShadow,
+    saturation: Float = windowStyle.saturation,
+    contrast: Float = windowStyle.contrast,
+    luminanceClamp: Float = windowStyle.luminanceClamp,
+    cornerRadius: Float = windowStyle.cornerRadius,
+    captureScale: Float = windowStyle.captureScale,
+    fps: Int = windowStyle.fps,
+) = applyTrueLiquid(
+    TrueLiquidStyle(
+        mode = mode, glassAlpha = glassAlpha, tintAlpha = tintAlpha,
+        refraction = refraction, curve = curve, dispersion = dispersion, depth = depth,
+        frost = frost, blur = blur, edge = edge, innerShadow = innerShadow, outerShadow = outerShadow,
+        saturation = saturation, contrast = contrast, luminanceClamp = luminanceClamp,
+        cornerRadius = cornerRadius, captureScale = captureScale, fps = fps,
+    )
+)
 
 @Composable
 fun TrueLiquidWindow(
@@ -131,15 +210,8 @@ fun TrueLiquidWindow(
             onDispose { dragRegions.clear() }
         }
         val nativeDrag = draggable && TrueLiquidNative.nativePositionDragEnabled
-        LaunchedEffect(style, nativeDrag) {
-            repeat(InstallPasses) {
-                TrueLiquidNative.install(window, style, nativeDrag)
-                dragRegions.sync()
-                delay(InstallDelayMs)
-            }
-        }
-
-        CompositionLocalProvider(LocalTrueLiquidDragRegions provides dragRegions) {
+        CompositionLocalProvider(LocalTrueLiquidDragRegions provides dragRegions.takeIf { nativeDrag }) {
+            window.applyTrueLiquid(style)
             val panel: @Composable () -> Unit = {
                 Box(modifier.fillMaxSize(), contentAlignment = contentAlignment) {
                     TrueLiquidWindowScope(this, window, TrueLiquidNative.backendState(style.mode)).content()

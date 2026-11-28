@@ -17,8 +17,7 @@ import java.nio.file.StandardOpenOption
 import javax.swing.JComponent
 
 internal object TrueLiquidNative {
-    private val isMac = System.getProperty("os.name").contains("Mac", ignoreCase = true)
-    private var pointerDebugLogged = false
+    val isMac = System.getProperty("os.name").contains("Mac", ignoreCase = true)
     val nativePositionDragEnabled: Boolean
         get() {
             if (!isMac) return false
@@ -60,13 +59,6 @@ internal object TrueLiquidNative {
             temp.toAbsolutePath().toString()
         }
     }
-
-    fun install(
-        window: ComposeWindow,
-        style: TrueLiquidStyle,
-        nativeDragEnabled: Boolean = nativePositionDragEnabled,
-    ) =
-        update(window, style, nativeDragEnabled)
 
     fun pulse(window: ComposeWindow) {
         if (!isMac) return
@@ -130,131 +122,44 @@ internal object TrueLiquidNative {
         }
     }
 
-    fun update(
-        window: ComposeWindow,
-        style: TrueLiquidStyle,
-        nativeDragEnabled: Boolean = nativePositionDragEnabled,
-    ) {
-        if (!isMac) return
+    fun install(window: ComposeWindow, style: TrueLiquidStyle, nativeDragEnabled: Boolean) {
         EventQueue.invokeLater {
+            if (!window.isShowing) return@invokeLater
+            // Compose exposes the exact NSWindow. During peer creation the next install pass retries.
+            val pointer = window.materialHandle() ?: return@invokeLater
             forceTransparentHost(window)
-            val api = lib ?: return@invokeLater
-            val pointer = nativePointer(window)
-            if (pointer == null) {
-                instrumentLog(
-                    "kotlin-pointer-miss",
-                    "\"displayable\":${window.isDisplayable},\"showing\":${window.isShowing},\"focused\":${window.isFocused}"
-                )
-                instrumentPointerDebug(window)
-                val title = window.title?.takeIf { it.isNotBlank() }
-                if (title != null) {
-                    instrumentLog("kotlin-install-title", "\"title\":\"${json(title)}\"")
-                } else {
-                    instrumentLog("kotlin-install-active", "")
-                }
-                api.install(style, title = title, nativeDragEnabled = nativeDragEnabled)
-                return@invokeLater
-            }
-            instrumentLog("kotlin-install-call", "\"ptr\":${Pointer.nativeValue(pointer)}")
-            api.install(style, pointer, nativeDragEnabled = nativeDragEnabled)
+            instrumentLog("kotlin-install-call", "\"ptr\":\"$pointer\"")
+            lib?.TrueLiquid_install(
+                pointer,
+                style.glassAlpha.coerceIn(0f, 1f).toDouble(),
+                style.tintAlpha.coerceIn(0f, 1f).toDouble(),
+                style.refraction.coerceIn(0f, 1f).toDouble(),
+                style.curve.coerceIn(0f, 1f).toDouble(),
+                style.dispersion.coerceIn(0f, 1f).toDouble(),
+                style.frost.coerceIn(0f, 1f).toDouble(),
+                style.blur.coerceIn(0f, 1f).toDouble(),
+                style.saturation.coerceIn(0f, 2f).toDouble(),
+                style.contrast.coerceIn(-1f, 1f).toDouble(),
+                style.luminanceClamp.coerceIn(0f, 1f).toDouble(),
+                style.edge.coerceIn(0f, 1f).toDouble(),
+                style.depth.coerceIn(0f, 1f).toDouble(),
+                style.innerShadow.coerceIn(0f, 1f).toDouble(),
+                style.outerShadow.coerceIn(0f, 1f).toDouble(),
+                style.cornerRadius.coerceAtLeast(0f).toDouble(),
+                style.captureScale.coerceIn(0.25f, 1f).toDouble(),
+                style.fps.coerceIn(15, 120),
+                style.mode.nativeCode,
+                nativeDragEnabled.nativeFlag,
+            )
         }
     }
 
-    private fun NativeApi.install(
-        style: TrueLiquidStyle,
-        pointer: Pointer? = null,
-        title: String? = null,
-        nativeDragEnabled: Boolean = nativePositionDragEnabled,
-    ) {
-        val glassAlpha = style.glassAlpha.coerceIn(0f, 1f).toDouble()
-        val tintAlpha = style.tintAlpha.coerceIn(0f, 1f).toDouble()
-        val refraction = style.refraction.coerceIn(0f, 1f).toDouble()
-        val curve = style.curve.coerceIn(0f, 1f).toDouble()
-        val dispersion = style.dispersion.coerceIn(0f, 1f).toDouble()
-        val frost = style.frost.coerceIn(0f, 1f).toDouble()
-        val blur = style.blur.coerceIn(0f, 1f).toDouble()
-        val saturation = style.saturation.coerceIn(0f, 2f).toDouble()
-        val contrast = style.contrast.coerceIn(-1f, 1f).toDouble()
-        val luminanceClamp = style.luminanceClamp.coerceIn(0f, 1f).toDouble()
-        val edge = style.edge.coerceIn(0f, 1f).toDouble()
-        val depth = style.depth.coerceIn(0f, 1f).toDouble()
-        val innerShadow = style.innerShadow.coerceIn(0f, 1f).toDouble()
-        val outerShadow = style.outerShadow.coerceIn(0f, 1f).toDouble()
-        val cornerRadius = style.cornerRadius.coerceAtLeast(0f).toDouble()
-        val captureScale = style.captureScale.coerceIn(0.25f, 1f).toDouble()
-        val fps = style.fps.coerceIn(15, 120)
-        val mode = style.mode.nativeCode
-        val nativeDrag = nativeDragEnabled.nativeFlag
-        if (pointer != null) {
-            TrueLiquid_install(
-                pointer,
-                glassAlpha,
-                tintAlpha,
-                refraction,
-                curve,
-                dispersion,
-                frost,
-                blur,
-                saturation,
-                contrast,
-                luminanceClamp,
-                edge,
-                depth,
-                innerShadow,
-                outerShadow,
-                cornerRadius,
-                captureScale,
-                fps,
-                mode,
-                nativeDrag,
-            )
-        } else if (!title.isNullOrBlank()) {
-            TrueLiquid_installWindowNamed(
-                title,
-                glassAlpha,
-                tintAlpha,
-                refraction,
-                curve,
-                dispersion,
-                frost,
-                blur,
-                saturation,
-                contrast,
-                luminanceClamp,
-                edge,
-                depth,
-                innerShadow,
-                outerShadow,
-                cornerRadius,
-                captureScale,
-                fps,
-                mode,
-                nativeDrag,
-            )
-        } else {
-            TrueLiquid_installActiveWindow(
-                glassAlpha,
-                tintAlpha,
-                refraction,
-                curve,
-                dispersion,
-                frost,
-                blur,
-                saturation,
-                contrast,
-                luminanceClamp,
-                edge,
-                depth,
-                innerShadow,
-                outerShadow,
-                cornerRadius,
-                captureScale,
-                fps,
-                mode,
-                nativeDrag,
-            )
-        }
+    fun clear(window: ComposeWindow) {
+        EventQueue.invokeLater { window.materialHandle()?.let { lib?.TrueLiquid_clear(it) } }
     }
+
+    private fun ComposeWindow.materialHandle(): Pointer? =
+        if (isDisplayable) windowHandle.takeIf { it != 0L }?.let(::Pointer) else null
 
     private fun instrumentLog(event: String, fields: String = "") {
         if (System.getProperty("trueLiquid.instrument") != "true") return
@@ -271,51 +176,6 @@ internal object TrueLiquidNative {
                 StandardOpenOption.APPEND,
             )
         }
-    }
-
-    private fun instrumentPointerDebug(window: Window) {
-        if (pointerDebugLogged) return
-        pointerDebugLogged = true
-        val peer = runCatching { findField(Component::class.java, "peer")?.get(window) }.getOrNull()
-        val platform = peer?.let { value ->
-            runCatching { findField(value.javaClass, "platformWindow")?.get(value) }.getOrNull()
-        }
-        val methods = platform
-            ?.javaClass
-            ?.methods
-            ?.asSequence()
-            ?.map { it.name }
-            ?.filter {
-                it.contains("window", ignoreCase = true) ||
-                    it.contains("ptr", ignoreCase = true) ||
-                    it.contains("ns", ignoreCase = true)
-            }
-            ?.distinct()
-            ?.take(24)
-            ?.joinToString("|")
-            .orEmpty()
-        val fields = platform
-            ?.javaClass
-            ?.declaredFields
-            ?.asSequence()
-            ?.map { it.name }
-            ?.filter {
-                it.contains("window", ignoreCase = true) ||
-                    it.contains("ptr", ignoreCase = true) ||
-                    it.contains("ns", ignoreCase = true)
-            }
-            ?.distinct()
-            ?.take(24)
-            ?.joinToString("|")
-            .orEmpty()
-        instrumentLog(
-            "kotlin-pointer-debug",
-            "\"windowClass\":\"${json(window.javaClass.name)}\"," +
-                "\"peerClass\":\"${json(peer?.javaClass?.name.orEmpty())}\"," +
-                "\"platformClass\":\"${json(platform?.javaClass?.name.orEmpty())}\"," +
-                "\"platformMethods\":\"${json(methods)}\"," +
-                "\"platformFields\":\"${json(fields)}\""
-        )
     }
 
     private fun json(value: String): String =
@@ -493,48 +353,6 @@ internal object TrueLiquidNative {
             mode: Int,
             nativeDragEnabled: Int,
         )
-        fun TrueLiquid_installWindowNamed(
-            title: String,
-            glassAlpha: Double,
-            tintAlpha: Double,
-            refraction: Double,
-            curve: Double,
-            dispersion: Double,
-            frost: Double,
-            blur: Double,
-            saturation: Double,
-            contrast: Double,
-            luminanceClamp: Double,
-            edge: Double,
-            depth: Double,
-            innerShadow: Double,
-            outerShadow: Double,
-            cornerRadius: Double,
-            captureScale: Double,
-            fps: Int,
-            mode: Int,
-            nativeDragEnabled: Int,
-        )
-        fun TrueLiquid_installActiveWindow(
-            glassAlpha: Double,
-            tintAlpha: Double,
-            refraction: Double,
-            curve: Double,
-            dispersion: Double,
-            frost: Double,
-            blur: Double,
-            saturation: Double,
-            contrast: Double,
-            luminanceClamp: Double,
-            edge: Double,
-            depth: Double,
-            innerShadow: Double,
-            outerShadow: Double,
-            cornerRadius: Double,
-            captureScale: Double,
-            fps: Int,
-            mode: Int,
-            nativeDragEnabled: Int,
-        )
+        fun TrueLiquid_clear(nativePointer: Pointer)
     }
 }

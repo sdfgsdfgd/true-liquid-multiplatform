@@ -10,7 +10,7 @@ plugins {
 
 allprojects {
     group = "io.github.sdfgsdfgd"
-    version = "0.1.0-alpha02"
+    version = "0.1.0-alpha03"
 }
 
 tasks.register("classes") {

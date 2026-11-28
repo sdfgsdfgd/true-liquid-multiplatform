@@ -19,7 +19,7 @@ The macOS backend is intentionally stronger than ordinary Compose-only glass bec
 
 ## Status
 
-`0.1.0-alpha02` is the current alpha line on Maven Central.
+`0.1.0-alpha03` adds a window-scoped desktop extension.
 
 Platform shape:
 
@@ -42,11 +42,37 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha02")
+    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha03")
 }
 ```
 
 For local development, use the included demo and build tasks.
+
+## Apply glass to an existing desktop window
+
+Create a transparent, undecorated Compose window and apply the material to its `window` receiver. Changing the style updates that window. Removing the effect releases its native material. The default style uses AppKit on macOS. A desktop application supplies its own Compose desktop runtime for the current OS.
+
+```kotlin
+import io.github.trueliquid.compose.TrueLiquidDefaults
+import io.github.trueliquid.compose.applyTrueLiquid
+
+fun main() = application {
+    Window(onCloseRequest = ::exitApplication, transparent = true, undecorated = true) {
+        window.applyTrueLiquid(TrueLiquidDefaults.nativeGlassStyle(glassAlpha = .20f, tintAlpha = 0f))
+        Button(onClick = ::exitApplication) { Text("Close window") }
+    }
+}
+```
+
+The extension accepts a `TrueLiquidStyle` preset or any of its 17 numeric parameters as named arguments. Select the Metal capture shader to refract the macOS desktop. It uses ScreenCaptureKit and requires the host's Screen Recording permission.
+
+```kotlin
+window.applyTrueLiquid(
+    mode = TrueLiquidMode.CaptureShader,
+    refraction = .72f, curve = .80f, dispersion = .32f, depth = .78f,
+    frost = .06f, blur = .02f, edge = .4f, innerShadow = .35f,
+)
+```
 
 ## macOS Window
 

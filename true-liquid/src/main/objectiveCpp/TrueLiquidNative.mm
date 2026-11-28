@@ -17,6 +17,8 @@ static NSString * const TrueLiquidGlassId = @"local.trueliquid.nativeGlass";
 static NSString * const TrueLiquidCaptureId = @"local.trueliquid.capture";
 static NSString * const TrueLiquidTintId = @"local.trueliquid.tint";
 static char TrueLiquidCoordinatorKey;
+static char TrueLiquidRestoreHostKey;
+static char TrueLiquidHostSharingKey;
 static BOOL TrueLiquidInstrumentationEnabled = NO;
 static BOOL TrueLiquidWindowCaptureVisible = NO;
 static BOOL TrueLiquidNativePositionDragEnabled = NO;
@@ -852,6 +854,11 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     [self renderLatestFrame];
 }
 
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    if (self.window && !newWindow) [self stopCapture];
+    [super viewWillMoveToWindow:newWindow];
+}
+
 - (void)setBoundsSize:(NSSize)newSize {
     [super setBoundsSize:newSize];
     [self updateDrawableSize];
@@ -897,6 +904,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
 }
 
 - (void)startOrUpdateForWindow:(NSWindow *)window {
+    if (self.hidden || self.window != window) return;
     TrueLiquidLog(@"start-update", [NSString stringWithFormat:@"\"hasWindow\":%@,\"hasDevice\":%@,\"hasPipeline\":%@,\"hasStream\":%@",
                    window ? @"true" : @"false",
                    _device ? @"true" : @"false",
@@ -991,6 +999,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_starting = NO;
+            if (self.hidden || self.window != window) return;
             if (error || !content) {
                 NSLog(@"TrueLiquid shareable content error: %@", error);
                 TrueLiquidLog(@"shareable-error", [NSString stringWithFormat:@"\"message\":\"%@\"", error.localizedDescription ?: @"unknown"]);
@@ -1976,13 +1985,6 @@ static TrueLiquidCoordinator *CoordinatorForWindow(NSWindow *window) {
 
 static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, BOOL nativeDragEnabled) {
     if (!window) return;
-
-    window.opaque = NO;
-    window.backgroundColor = NSColor.clearColor;
-    window.hasShadow = NO;
-    window.movableByWindowBackground = NO;
-    window.sharingType = TrueLiquidWindowCaptureVisible ? NSWindowSharingReadOnly : NSWindowSharingNone;
-
     NSView *content = window.contentView;
     if (!content) return;
 
@@ -1996,6 +1998,27 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
         container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         ConfigurePanelShadow(container, style.cornerRadius, style.outerShadow);
 
+        BOOL opaque = window.opaque, shadow = window.hasShadow, movable = window.movableByWindowBackground;
+        NSWindowSharingType sharing = window.sharingType;
+        objc_setAssociatedObject(container, &TrueLiquidHostSharingKey, @(sharing), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSColor *background = window.backgroundColor;
+        NSAutoresizingMaskOptions resizing = composeView.autoresizingMask;
+        CGFloat radius = composeView.layer.cornerRadius;
+        void (^restore)(NSWindow *) = ^(NSWindow *host) {
+            NSRect bounds = host.contentView.bounds;
+            [composeView removeFromSuperview];
+            composeView.frame = bounds;
+            composeView.autoresizingMask = resizing;
+            ConfigureLayerTree(composeView, radius);
+            host.contentView = composeView;
+            host.opaque = opaque;
+            host.backgroundColor = background;
+            host.hasShadow = shadow;
+            host.movableByWindowBackground = movable;
+            host.sharingType = sharing;
+        };
+        objc_setAssociatedObject(container, &TrueLiquidRestoreHostKey, restore, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
         composeView.frame = container.bounds;
         composeView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         ConfigureLayer(composeView, style.cornerRadius);
@@ -2004,6 +2027,10 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
         [container addSubview:composeView positioned:NSWindowAbove relativeTo:nil];
     }
 
+    window.opaque = NO;
+    window.backgroundColor = NSColor.clearColor;
+    window.hasShadow = NO;
+    window.movableByWindowBackground = NO;
     ConfigurePanelShadow(container, style.cornerRadius, style.outerShadow);
 
     TrueLiquidMetalView *capture = (TrueLiquidMetalView *)FindDirectSubview(container, TrueLiquidCaptureId);
@@ -2014,6 +2041,12 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
 
     BOOL forceVisualEffect = style.mode == TrueLiquidModeVisualEffect;
     NSView *glass = FindDirectSubview(container, TrueLiquidGlassId);
+    Class glassClass = NSClassFromString(@"NSGlassEffectView");
+    BOOL wantsGlassView = glassClass && !forceVisualEffect;
+    if (glass && [glass isKindOfClass:glassClass] != wantsGlassView) {
+        [glass removeFromSuperview];
+        glass = nil;
+    }
     if (!glass) {
         glass = MakeNativeGlassView(container.bounds, style.cornerRadius, style.glassAlpha, style.tintAlpha, forceVisualEffect);
         [container addSubview:glass positioned:NSWindowAbove relativeTo:capture];
@@ -2028,6 +2061,10 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
     }
 
     BOOL captureWanted = SupportsScreenCaptureKit() && (style.mode == TrueLiquidModeAuto || style.mode == TrueLiquidModeCaptureShader);
+    NSNumber *originalSharing = objc_getAssociatedObject(container, &TrueLiquidHostSharingKey);
+    window.sharingType = captureWanted
+        ? (TrueLiquidWindowCaptureVisible ? NSWindowSharingReadOnly : NSWindowSharingNone)
+        : (NSWindowSharingType)originalSharing.unsignedIntegerValue;
     TrueLiquidLog(@"install", [NSString stringWithFormat:@"\"mode\":%d,\"captureWanted\":%@,\"supportsSCK\":%@,\"glass\":%.3f,\"tint\":%.3f,\"refraction\":%.3f,\"curve\":%.3f,\"edge\":%.3f,\"depth\":%.3f,\"dispersion\":%.3f,\"scale\":%.3f,\"fps\":%d",
                    style.mode,
                    captureWanted ? @"true" : @"false",
@@ -2238,8 +2275,24 @@ extern "C" void TrueLiquid_install(
         fps,
         mode
     );
+    id target = (__bridge id)nativePointer;
     dispatch_async(dispatch_get_main_queue(), ^{
-        InstallOnMain(nativePointer, style, nativeDragEnabled != 0);
+        InstallOnMain((__bridge void *)target, style, nativeDragEnabled != 0);
+    });
+}
+
+extern "C" void TrueLiquid_clear(void *nativePointer) {
+    id target = (__bridge id)nativePointer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *window = ResolveWindow((__bridge void *)target, NULL);
+        NSView *container = window.contentView;
+        void (^restore)(NSWindow *) = objc_getAssociatedObject(container, &TrueLiquidRestoreHostKey);
+        if (!restore) return;
+        TrueLiquidMetalView *capture = (TrueLiquidMetalView *)FindDirectSubview(container, TrueLiquidCaptureId);
+        capture.hidden = YES;
+        [capture stopCapture];
+        objc_setAssociatedObject(container, &TrueLiquidCoordinatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        restore(window);
     });
 }
 

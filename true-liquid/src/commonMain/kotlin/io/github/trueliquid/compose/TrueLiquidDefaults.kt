@@ -3,6 +3,7 @@ package io.github.trueliquid.compose
 import androidx.compose.ui.unit.dp
 
 object TrueLiquidDefaults {
+    val windowStyle: TrueLiquidStyle = nativeGlassStyle()
     val windowWidth = 780.dp
     val collapsedHeight = 120.dp
     val expandedHeight = 530.dp
