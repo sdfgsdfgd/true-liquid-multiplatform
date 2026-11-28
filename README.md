@@ -19,7 +19,7 @@ The macOS backend is intentionally stronger than ordinary Compose-only glass bec
 
 ## Status
 
-`0.1.0-alpha03` adds a window-scoped desktop extension.
+`0.1.0-alpha04` adds automatic macOS Screen Recording requests and an AppKit blur fallback to the window-scoped desktop extension.
 
 Platform shape:
 
@@ -42,7 +42,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha03")
+    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha04")
 }
 ```
 
@@ -164,18 +164,18 @@ The portable API is for content already inside Compose. On macOS, `TrueLiquidWin
 
 ## Permission API
 
-The capture-backed macOS window mode requires Screen Recording permission for the running Java app or packaged app.
+On macOS, a focused window using `CaptureShader` or `Auto` asks for Screen Recording access once per process. The permission belongs to the running host, so an IDE launcher and a packaged app can receive separate prompts. While access is pending or denied, the window uses AppKit’s behind-window blur. True Liquid checks again when the window regains focus and switches to Metal when authorized. Follow any relaunch prompt from macOS. The video stream uses the display containing the window. System audio and microphone capture are disabled.
 
 ```kotlin
-when (TrueLiquidPermissions.screenCaptureStatus()) {
-    TrueLiquidScreenCapturePermission.Granted -> Unit
-    TrueLiquidScreenCapturePermission.NotGranted ->
-        TrueLiquidPermissions.openScreenRecordingSettings()
-    TrueLiquidScreenCapturePermission.Unsupported -> Unit
+val access by TrueLiquidPermissions.screenCapturePermission.collectAsState()
+if (access == TrueLiquidScreenCapturePermission.NotGranted) {
+    Button(onClick = { TrueLiquidPermissions.openScreenRecordingSettings() }) {
+        Text("Screen Recording settings")
+    }
 }
 ```
 
-`TrueLiquidMode.Auto` falls back to native AppKit glass/visual effect when the capture shader path is not available.
+`NativeGlass` and `VisualEffect` use AppKit directly.
 
 ## Style
 

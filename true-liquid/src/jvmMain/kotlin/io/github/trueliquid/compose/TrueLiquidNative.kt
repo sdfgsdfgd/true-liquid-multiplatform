@@ -206,6 +206,10 @@ internal object TrueLiquidNative {
         }
     }
 
+    fun requestScreenCapturePermission() {
+        lib?.TrueLiquid_requestScreenCapturePermission()
+    }
+
     fun openScreenRecordingSettings(): Boolean {
         if (!isMac) return false
         return runCatching {
@@ -217,7 +221,7 @@ internal object TrueLiquidNative {
         }.getOrDefault(false)
     }
 
-    fun backendState(mode: TrueLiquidMode): TrueLiquidBackendState {
+    fun backendState(mode: TrueLiquidMode, permission: TrueLiquidScreenCapturePermission = screenCapturePermissionStatus()): TrueLiquidBackendState {
         if (!isMac) {
             return TrueLiquidBackendState(
                 backend = TrueLiquidBackend.Noop,
@@ -225,42 +229,20 @@ internal object TrueLiquidNative {
                 label = "Non-macOS noop",
             )
         }
-        val api = lib
-        val hasGlass = api?.TrueLiquid_supportsGlassEffect() == 1
-        val hasCapture = api?.TrueLiquid_supportsScreenCaptureKit() == 1
-        val permission = screenCapturePermissionStatus()
-        return when (mode) {
-            TrueLiquidMode.Auto -> when {
-                hasCapture -> TrueLiquidBackendState(
-                    backend = TrueLiquidBackend.CaptureShader,
+        return when (mode.withPermission(permission)) {
+            TrueLiquidMode.Auto, TrueLiquidMode.CaptureShader -> TrueLiquidBackendState(
+                backend = TrueLiquidBackend.CaptureShader,
+                screenCapturePermission = permission,
+                label = "CaptureShaderLayer",
+            )
+            TrueLiquidMode.NativeGlass -> {
+                val hasGlass = lib?.TrueLiquid_supportsGlassEffect() == 1
+                TrueLiquidBackendState(
+                    backend = if (hasGlass) TrueLiquidBackend.NativeGlass else TrueLiquidBackend.VisualEffect,
                     screenCapturePermission = permission,
-                    label = "CaptureShaderLayer${if (permission == TrueLiquidScreenCapturePermission.Granted) "" else " | permission pending"}",
-                )
-                hasGlass -> TrueLiquidBackendState(
-                    backend = TrueLiquidBackend.NativeGlass,
-                    screenCapturePermission = permission,
-                    label = "NSGlassEffectView",
-                )
-                else -> TrueLiquidBackendState(
-                    backend = TrueLiquidBackend.VisualEffect,
-                    screenCapturePermission = permission,
-                    label = "NSVisualEffectView",
+                    label = if (hasGlass) "NSGlassEffectView" else "NSVisualEffectView fallback",
                 )
             }
-            TrueLiquidMode.CaptureShader -> TrueLiquidBackendState(
-                backend = if (hasCapture) TrueLiquidBackend.CaptureShader else TrueLiquidBackend.Noop,
-                screenCapturePermission = permission,
-                label = if (hasCapture) {
-                    "CaptureShaderLayer${if (permission == TrueLiquidScreenCapturePermission.Granted) "" else " | permission pending"}"
-                } else {
-                    "Capture unavailable"
-                },
-            )
-            TrueLiquidMode.NativeGlass -> TrueLiquidBackendState(
-                backend = if (hasGlass) TrueLiquidBackend.NativeGlass else TrueLiquidBackend.VisualEffect,
-                screenCapturePermission = permission,
-                label = if (hasGlass) "NSGlassEffectView" else "NSVisualEffectView fallback",
-            )
             TrueLiquidMode.VisualEffect -> TrueLiquidBackendState(
                 backend = TrueLiquidBackend.VisualEffect,
                 screenCapturePermission = permission,
@@ -320,6 +302,7 @@ internal object TrueLiquidNative {
         fun TrueLiquid_configureNativePositionDrag(enabled: Int)
         fun TrueLiquid_supportsScreenCaptureKit(): Int
         fun TrueLiquid_hasScreenCapturePermission(): Int
+        fun TrueLiquid_requestScreenCapturePermission(): Int
         fun TrueLiquid_pulse(nativePointer: Pointer)
         fun TrueLiquid_pulseActiveWindow()
         fun TrueLiquid_pulseWindowNamed(title: String)

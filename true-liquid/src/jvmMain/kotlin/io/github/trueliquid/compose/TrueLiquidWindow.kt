@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -23,10 +24,13 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
 import io.github.trueliquid.compose.TrueLiquidDefaults.windowStyle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
 
@@ -122,8 +126,17 @@ fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle) {
 
     val host = this
     val regions = LocalTrueLiquidDragRegions.current?.takeIf { it.window === host }
-    val material by rememberUpdatedState(style)
     var showing by remember(host) { mutableStateOf(host.isShowing) }
+    val desktop = style.mode.capturesDesktop
+    val focused = LocalWindowInfo.current.isWindowFocused
+    val access by TrueLiquidPermissions.screenCapturePermission.collectAsState()
+    LaunchedEffect(host, showing, desktop, focused) {
+        if (showing) withContext(Dispatchers.IO) {
+            if (desktop && focused) TrueLiquidPermissions.requestScreenCaptureAccess() else TrueLiquidPermissions.screenCaptureStatus()
+        }
+    }
+    val mode = style.mode.withPermission(access)
+    val material by rememberUpdatedState(if (mode == style.mode) style else style.copy(mode = mode))
     DisposableEffect(host) {
         val listener = HierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) showing = host.isShowing
@@ -212,9 +225,11 @@ fun TrueLiquidWindow(
         val nativeDrag = draggable && TrueLiquidNative.nativePositionDragEnabled
         CompositionLocalProvider(LocalTrueLiquidDragRegions provides dragRegions.takeIf { nativeDrag }) {
             window.applyTrueLiquid(style)
+            val access by TrueLiquidPermissions.screenCapturePermission.collectAsState()
+            val backend = remember(style.mode, access) { TrueLiquidNative.backendState(style.mode, access) }
             val panel: @Composable () -> Unit = {
                 Box(modifier.fillMaxSize(), contentAlignment = contentAlignment) {
-                    TrueLiquidWindowScope(this, window, TrueLiquidNative.backendState(style.mode)).content()
+                    TrueLiquidWindowScope(this, window, backend).content()
                 }
             }
             if (draggable && !nativeDrag) {

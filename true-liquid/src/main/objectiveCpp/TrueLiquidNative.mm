@@ -517,7 +517,9 @@ static void ConfigurePanelShadow(NSView *view, CGFloat cornerRadius, CGFloat out
 - (void)stopWindowPolling;
 - (void)pulseForWindow:(NSWindow *)window;
 - (void)stopCapture;
-- (void)renderPixelBuffer:(CVPixelBufferRef)pixelBuffer frameHostTime:(uint64_t)frameHostTime status:(NSInteger)status;
+- (BOOL)hasBackdropFrame;
+- (void)captureFailed:(SCStream *)stream error:(NSError *)error;
+- (void)renderPixelBuffer:(CVPixelBufferRef)pixelBuffer fromStream:(SCStream *)stream frameHostTime:(uint64_t)frameHostTime status:(NSInteger)status;
 - (void)renderLatestFrame;
 - (void)renderLatestFrameNow;
 - (void)renderLatestFrameFromFrame;
@@ -564,8 +566,7 @@ static CGRect VisiblePanelRectForDisplay(CGRect panel, SCDisplay *display) {
     return CGRectIsNull(visible) ? CGRectZero : visible;
 }
 
-static CGRect PanelRectForWindow(NSWindow *window, SCDisplay *display) {
-    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+static CGRect PanelRectForWindow(NSWindow *window, NSScreen *screen) {
     NSRect windowRect = [window convertRectToScreen:window.contentView.bounds];
     NSRect screenRect = screen.frame;
 
@@ -643,8 +644,7 @@ static CGRect CaptureRectAroundPanel(CGRect panelRect, SCDisplay *display, NSScr
     return ClampRectToDisplay(capture, display, screen);
 }
 
-static void StreamSizeForRect(CGRect source, NSWindow *window, TrueLiquidNativeStyle style, size_t *widthOut, size_t *heightOut) {
-    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+static void StreamSizeForRect(CGRect source, NSScreen *screen, TrueLiquidNativeStyle style, size_t *widthOut, size_t *heightOut) {
     CGFloat scale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 1.0;
     CGFloat captureScale = fmin(fmax(style.captureScale, 0.25f), 1.0f);
     if (widthOut) *widthOut = (size_t)fmax(16.0, ceil(source.size.width * scale * captureScale));
@@ -681,8 +681,8 @@ static BOOL CaptureNeedsRecenter(CGRect capture, CGRect panel, SCDisplay *displa
     return NO;
 }
 
-static SCStreamConfiguration *MakeStreamConfiguration(CGRect source, NSWindow *window, TrueLiquidNativeStyle style, size_t *widthOut, size_t *heightOut) {
-    StreamSizeForRect(source, window, style, widthOut, heightOut);
+static SCStreamConfiguration *MakeStreamConfiguration(CGRect source, NSScreen *screen, TrueLiquidNativeStyle style, size_t *widthOut, size_t *heightOut) {
+    StreamSizeForRect(source, screen, style, widthOut, heightOut);
 
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     config.width = widthOut ? *widthOut : 1;
@@ -693,6 +693,7 @@ static SCStreamConfiguration *MakeStreamConfiguration(CGRect source, NSWindow *w
     config.minimumFrameInterval = CMTimeMake(1, (int32_t)fmin(fmax(style.fps, 15), 120));
     config.queueDepth = 2;
     config.showsCursor = NO;
+    config.capturesAudio = NO;
     config.scalesToFit = YES;
     config.backgroundColor = NSColor.clearColor.CGColor;
     if (@available(macOS 14.0, *)) {
@@ -700,7 +701,10 @@ static SCStreamConfiguration *MakeStreamConfiguration(CGRect source, NSWindow *w
         config.shouldBeOpaque = NO;
         config.ignoreShadowsDisplay = YES;
     }
-    if (@available(macOS 15.0, *)) config.captureDynamicRange = SCCaptureDynamicRangeSDR;
+    if (@available(macOS 15.0, *)) {
+        config.captureMicrophone = NO;
+        config.captureDynamicRange = SCCaptureDynamicRangeSDR;
+    }
     if (@available(macOS 14.0, *)) config.streamName = @"TrueLiquidBackdrop";
     return config;
 }
@@ -709,6 +713,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     NSMutableArray<SCWindow *> *excludedWindows = [NSMutableArray array];
     NSMutableArray<SCRunningApplication *> *excludedApplications = [NSMutableArray array];
     CGWindowID ownWindowID = (CGWindowID)window.windowNumber;
+    CGRect globalPanel = GlobalPanelRectForWindowID(ownWindowID);
     pid_t pid = getpid();
 
     for (SCRunningApplication *application in content.applications) {
@@ -720,7 +725,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     for (SCWindow *candidate in content.windows) {
         BOOL isOwnWindow = candidate.windowID == ownWindowID;
         BOOL isOwnProcess = candidate.owningApplication.processID == pid;
-        BOOL intersectsPanel = CGRectIntersectsRect(candidate.frame, [window convertRectToScreen:window.contentView.bounds]);
+        BOOL intersectsPanel = CGRectIntersectsRect(candidate.frame, globalPanel);
         if (isOwnProcess && candidate.owningApplication && ![excludedApplications containsObject:candidate.owningApplication]) {
             [excludedApplications addObject:candidate.owningApplication];
         }
@@ -775,6 +780,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     CGRect _dragCaptureRect;
     uint64_t _dragFrameHostTimeNs;
     BOOL _starting;
+    BOOL _captureDeclined;
     BOOL _awaitingFreshFrame;
     BOOL _recenterPending;
     BOOL _renderScheduled;
@@ -893,6 +899,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
 }
 
 - (void)applyStyle:(TrueLiquidNativeStyle)style {
+    if (style.mode != TrueLiquidModeAuto && style.mode != TrueLiquidModeCaptureShader) _captureDeclined = NO;
     @synchronized (self) {
         _style = style;
         _styleSerial++;
@@ -910,25 +917,20 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
                    _device ? @"true" : @"false",
                    _pipeline ? @"true" : @"false",
                    _stream ? @"true" : @"false"]);
-    if (!SupportsScreenCaptureKit() || !window || !_device || !_pipeline) return;
+    NSScreen *screen = window.screen;
+    if (!SupportsScreenCaptureKit() || !screen || !_device || !_pipeline || _captureDeclined) return;
     [self updateDrawableSize];
-    @synchronized (self) {
-        _trackedWindowNumber = (CGWindowID)window.windowNumber;
-    }
-    [self startWindowPolling];
-
-    NSNumber *screenNumber = window.screen.deviceDescription[@"NSScreenNumber"];
-    CGDirectDisplayID targetDisplayID = screenNumber ? screenNumber.unsignedIntValue : CGMainDisplayID();
+    CGDirectDisplayID targetDisplayID = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 
     TrueLiquidNativeStyle style;
     @synchronized (self) { style = _style; }
 
     if (_stream && _display && _displayID == targetDisplayID) {
-        CGRect nextPanel = PanelRectForWindow(window, _display);
+        CGRect nextPanel = PanelRectForWindow(window, screen);
         CGRect nextCapture = _captureRect;
         size_t nextWidth = 0;
         size_t nextHeight = 0;
-        BOOL canReuseCapture = !CaptureNeedsRecenter(_captureRect, nextPanel, _display, window.screen ?: NSScreen.mainScreen, 220.0) &&
+        BOOL canReuseCapture = !CaptureNeedsRecenter(_captureRect, nextPanel, _display, screen, 220.0) &&
             style.fps == _streamFps &&
             fabs(style.captureScale - _streamCaptureScale) <= 0.005f;
 
@@ -940,8 +942,8 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
             return;
         }
 
-        nextCapture = CaptureRectAroundPanel(nextPanel, _display, window.screen ?: NSScreen.mainScreen);
-        SCStreamConfiguration *config = MakeStreamConfiguration(nextCapture, window, style, &nextWidth, &nextHeight);
+        nextCapture = CaptureRectAroundPanel(nextPanel, _display, screen);
+        SCStreamConfiguration *config = MakeStreamConfiguration(nextCapture, screen, style, &nextWidth, &nextHeight);
         BOOL changed = !RectNearlyEqual(nextCapture, _captureRect) ||
             nextWidth != _streamWidth ||
             nextHeight != _streamHeight ||
@@ -1003,20 +1005,23 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
             if (error || !content) {
                 NSLog(@"TrueLiquid shareable content error: %@", error);
                 TrueLiquidLog(@"shareable-error", [NSString stringWithFormat:@"\"message\":\"%@\"", error.localizedDescription ?: @"unknown"]);
+                if (error) [self captureFailed:nil error:error];
                 return;
             }
 
+            // The window can cross displays while ScreenCaptureKit is enumerating content.
+            NSScreen *currentScreen = window.screen;
+            CGDirectDisplayID currentID = [currentScreen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
             SCDisplay *display = nil;
             for (SCDisplay *candidate in content.displays) {
-                if (candidate.displayID == targetDisplayID) {
+                if (candidate.displayID == currentID) {
                     display = candidate;
                     break;
                 }
             }
-            if (!display) display = content.displays.firstObject;
             if (!display) {
-                NSLog(@"TrueLiquid: no capturable display");
-                TrueLiquidLog(@"display-error", @"\"message\":\"no capturable display\"");
+                TrueLiquidLog(@"display-error", [NSString stringWithFormat:@"\"window\":%ld,\"display\":%u", (long)window.windowNumber, currentID]);
+                if (currentID && currentID != targetDisplayID) [self startOrUpdateForWindow:window];
                 return;
             }
 
@@ -1032,30 +1037,36 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
                 return;
             }
             self->_filterRetryCount = 0;
-            CGRect panelRect = PanelRectForWindow(window, display);
-            CGRect captureRect = CaptureRectAroundPanel(panelRect, display, window.screen ?: NSScreen.mainScreen);
+            TrueLiquidNativeStyle currentStyle;
+            @synchronized (self) { currentStyle = self->_style; }
+            CGRect panelRect = PanelRectForWindow(window, currentScreen);
+            CGRect captureRect = CaptureRectAroundPanel(panelRect, display, currentScreen);
             size_t width = 0;
             size_t height = 0;
-            SCStreamConfiguration *config = MakeStreamConfiguration(captureRect, window, style, &width, &height);
+            SCStreamConfiguration *config = MakeStreamConfiguration(captureRect, currentScreen, currentStyle, &width, &height);
 
             self->_output = [TrueLiquidCaptureOutput new];
             self->_output.view = self;
-            self->_stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self->_output];
-            self->_display = display;
-            self->_displayID = display.displayID;
+            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self->_output];
             @synchronized (self) {
+                self->_stream = stream;
+                self->_display = display;
+                self->_trackedWindowNumber = (CGWindowID)window.windowNumber;
+                self->_displayID = display.displayID;
                 self->_captureRect = captureRect;
                 self->_pendingCaptureRect = CGRectZero;
                 self->_pendingPanelRect = CGRectZero;
                 self->_panelRect = panelRect;
                 self->_streamWidth = width;
                 self->_streamHeight = height;
-                self->_streamFps = style.fps;
-                self->_streamCaptureScale = style.captureScale;
+                self->_streamFps = currentStyle.fps;
+                self->_streamCaptureScale = currentStyle.captureScale;
                 self->_awaitingFreshFrame = YES;
                 self->_recenterPending = NO;
             }
-            TrueLiquidLog(@"stream-start", [NSString stringWithFormat:@"\"panel\":\"%@\",\"capture\":\"%@\",\"w\":%zu,\"h\":%zu",
+            [self startWindowPolling];
+            TrueLiquidLog(@"stream-start", [NSString stringWithFormat:@"\"window\":%ld,\"display\":%u,\"scale\":%.2f,\"panel\":\"%@\",\"capture\":\"%@\",\"w\":%zu,\"h\":%zu",
+                           (long)window.windowNumber, currentID, currentScreen.backingScaleFactor,
                            TrueLiquidRectDescription(panelRect),
                            TrueLiquidRectDescription(captureRect),
                            width,
@@ -1063,16 +1074,18 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
             [self clearDrawable];
 
             NSError *streamError = nil;
-            [self->_stream addStreamOutput:self->_output type:SCStreamOutputTypeScreen sampleHandlerQueue:self->_sampleQueue error:&streamError];
+            [stream addStreamOutput:self->_output type:SCStreamOutputTypeScreen sampleHandlerQueue:self->_sampleQueue error:&streamError];
             if (streamError) {
                 NSLog(@"TrueLiquid addStreamOutput error: %@", streamError);
+                [self captureFailed:stream error:streamError];
                 return;
             }
 
-            [self->_stream startCaptureWithCompletionHandler:^(NSError *startError) {
+            [stream startCaptureWithCompletionHandler:^(NSError *startError) {
                 if (startError) {
                     NSLog(@"TrueLiquid startCapture error: %@", startError);
                     TrueLiquidLog(@"stream-start-error", [NSString stringWithFormat:@"\"message\":\"%@\"", startError.localizedDescription ?: @"unknown"]);
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self captureFailed:stream error:startError]; });
                 } else {
                     TrueLiquidLog(@"stream-started", @"");
                 }
@@ -1103,8 +1116,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     }
     if (awaiting) return;
 
-    NSNumber *screenNumber = window.screen.deviceDescription[@"NSScreenNumber"];
-    CGDirectDisplayID targetDisplayID = screenNumber ? screenNumber.unsignedIntValue : CGMainDisplayID();
+    CGDirectDisplayID targetDisplayID = [window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
     if (_displayID != targetDisplayID) {
         [self startOrUpdateForWindow:window];
         return;
@@ -1123,14 +1135,14 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
 - (BOOL)slideForWindow:(NSWindow *)window {
     if (!window || !_display || _displayID == 0) return NO;
     uint64_t nowNs = TrueLiquidNowNs();
-    NSNumber *screenNumber = window.screen.deviceDescription[@"NSScreenNumber"];
-    CGDirectDisplayID targetDisplayID = screenNumber ? screenNumber.unsignedIntValue : CGMainDisplayID();
+    NSScreen *screen = window.screen;
+    CGDirectDisplayID targetDisplayID = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
     if (_displayID != targetDisplayID) {
         [self startOrUpdateForWindow:window];
         return NO;
     }
 
-    CGRect nextPanel = PanelRectForWindow(window, _display);
+    CGRect nextPanel = PanelRectForWindow(window, screen);
     BOOL changed = NO;
     CGRect captureRect = CGRectZero;
     BOOL pending = NO;
@@ -1196,6 +1208,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     BOOL awaiting = NO;
     NSUInteger slideCount = 0;
     @synchronized (self) {
+        if (displayID != _displayID || windowID != _trackedWindowNumber) return NO;
         if (_lastDirectSlideNs != 0 && (nowNs <= _lastDirectSlideNs || nowNs - _lastDirectSlideNs < 8000000ULL)) return NO;
         changed = CGRectIsEmpty(_panelRect) || !RectNearlyEqual(_panelRect, nextPanel);
         if (!changed) return NO;
@@ -1245,16 +1258,29 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     _windowPollTimer = nil;
 }
 
+- (BOOL)hasBackdropFrame {
+    @synchronized (self) { return _lastPixelBuffer != nullptr; }
+}
+
+- (void)captureFailed:(SCStream *)stream error:(NSError *)error {
+    if (_stream != stream) return;
+    if ([error.domain isEqualToString:SCStreamErrorDomain] &&
+        (error.code == SCStreamErrorUserDeclined || error.code == SCStreamErrorUserStopped)) {
+        _captureDeclined = YES;
+    }
+    [self stopCapture];
+}
+
 - (void)stopCapture {
     [self stopWindowPolling];
-    SCStream *stream = _stream;
-    _stream = nil;
-    _output = nil;
-    _display = nil;
-    _displayID = 0;
-    _trackedWindowNumber = 0;
+    SCStream *stream;
     CVPixelBufferRef oldPixelBuffer = nil;
     @synchronized (self) {
+        stream = _stream;
+        _stream = nil;
+        _display = nil;
+        _displayID = 0;
+        _trackedWindowNumber = 0;
         _captureRect = CGRectZero;
         _pendingCaptureRect = CGRectZero;
         _pendingPanelRect = CGRectZero;
@@ -1266,11 +1292,14 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
         oldPixelBuffer = _lastPixelBuffer;
         _lastPixelBuffer = nil;
     }
+    _output = nil;
+    FindDirectSubview(self.superview, TrueLiquidGlassId).hidden = NO;
     if (oldPixelBuffer) CVPixelBufferRelease(oldPixelBuffer);
     [self releaseDragBackdropLatch:@"stop"];
     _streamWidth = 0;
     _streamHeight = 0;
     if (stream) {
+        [self clearDrawable];
         [stream stopCaptureWithCompletionHandler:^(NSError *error) {
             if (error) NSLog(@"TrueLiquid stopCapture error: %@", error);
         }];
@@ -1429,16 +1458,17 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
     [self renderLatestFrame];
 }
 
-- (void)renderPixelBuffer:(CVPixelBufferRef)pixelBuffer frameHostTime:(uint64_t)frameHostTime status:(NSInteger)status {
+- (void)renderPixelBuffer:(CVPixelBufferRef)pixelBuffer fromStream:(SCStream *)stream frameHostTime:(uint64_t)frameHostTime status:(NSInteger)status {
     if (!pixelBuffer) return;
     uint64_t receivedNs = TrueLiquidNowNs();
-    CVPixelBufferRetain(pixelBuffer);
     CVPixelBufferRef oldPixelBuffer = nil;
     CVPixelBufferRef oldDragPixelBuffer = nil;
     BOOL appliedPending = NO;
     BOOL refreshedDragLatch = NO;
     CGRect refreshedDragCaptureRect = CGRectZero;
     @synchronized (self) {
+        if (_stream != stream) return;
+        CVPixelBufferRetain(pixelBuffer);
         if (!CGRectIsEmpty(_pendingCaptureRect)) {
             _captureRect = _pendingCaptureRect;
             _panelRect = _pendingPanelRect;
@@ -1468,7 +1498,13 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
             }
         }
     }
-    if (oldPixelBuffer) CVPixelBufferRelease(oldPixelBuffer);
+    if (oldPixelBuffer) {
+        CVPixelBufferRelease(oldPixelBuffer);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_stream == stream) FindDirectSubview(self.superview, TrueLiquidGlassId).hidden = YES;
+        });
+    }
     if (oldDragPixelBuffer) CVPixelBufferRelease(oldDragPixelBuffer);
     double ageMs = TrueLiquidAgeMs(frameHostTime);
     TrueLiquidLog(@"frame", [NSString stringWithFormat:@"\"status\":%ld,\"ageMs\":%.3f,\"appliedPending\":%@",
@@ -1661,6 +1697,10 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
 @end
 
 @implementation TrueLiquidCaptureOutput
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.view captureFailed:stream error:error]; });
+}
+
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     if (type != SCStreamOutputTypeScreen) return;
     CVPixelBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
@@ -1679,7 +1719,7 @@ static SCContentFilter *MakeBackdropFilter(SCShareableContent *content, SCDispla
         }
     }
 
-    [self.view renderPixelBuffer:pixelBuffer frameHostTime:frameHostTime status:status];
+    [self.view renderPixelBuffer:pixelBuffer fromStream:stream frameHostTime:frameHostTime status:status];
 }
 @end
 
@@ -2039,7 +2079,8 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
         [container addSubview:capture positioned:NSWindowBelow relativeTo:nil];
     }
 
-    BOOL forceVisualEffect = style.mode == TrueLiquidModeVisualEffect;
+    BOOL captureWanted = SupportsScreenCaptureKit() && (style.mode == TrueLiquidModeAuto || style.mode == TrueLiquidModeCaptureShader);
+    BOOL forceVisualEffect = style.mode == TrueLiquidModeVisualEffect || captureWanted;
     NSView *glass = FindDirectSubview(container, TrueLiquidGlassId);
     Class glassClass = NSClassFromString(@"NSGlassEffectView");
     BOOL wantsGlassView = glassClass && !forceVisualEffect;
@@ -2060,7 +2101,6 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
         [container addSubview:tint positioned:NSWindowAbove relativeTo:glass];
     }
 
-    BOOL captureWanted = SupportsScreenCaptureKit() && (style.mode == TrueLiquidModeAuto || style.mode == TrueLiquidModeCaptureShader);
     NSNumber *originalSharing = objc_getAssociatedObject(container, &TrueLiquidHostSharingKey);
     window.sharingType = captureWanted
         ? (TrueLiquidWindowCaptureVisible ? NSWindowSharingReadOnly : NSWindowSharingNone)
@@ -2090,7 +2130,7 @@ static void InstallWindowOnMain(NSWindow *window, TrueLiquidNativeStyle style, B
     }
 
     glass.frame = container.bounds;
-    glass.hidden = captureWanted;
+    glass.hidden = captureWanted && [capture hasBackdropFrame];
     glass.alphaValue = style.glassAlpha;
     glass.layer.cornerRadius = style.cornerRadius;
     glass.layer.masksToBounds = YES;
@@ -2192,6 +2232,11 @@ extern "C" int TrueLiquid_supportsScreenCaptureKit(void) {
 
 extern "C" int TrueLiquid_hasScreenCapturePermission(void) {
     if (@available(macOS 10.15, *)) return CGPreflightScreenCaptureAccess() ? 1 : 0;
+    return 1;
+}
+
+extern "C" int TrueLiquid_requestScreenCapturePermission(void) {
+    if (@available(macOS 10.15, *)) return CGRequestScreenCaptureAccess() ? 1 : 0;
     return 1;
 }
 
