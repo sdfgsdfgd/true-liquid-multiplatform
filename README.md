@@ -19,7 +19,7 @@ The macOS backend is intentionally stronger than ordinary Compose-only glass bec
 
 ## Status
 
-`0.1.0-alpha04` adds automatic macOS Screen Recording requests and an AppKit blur fallback to the window-scoped desktop extension.
+`0.1.0-alpha05` documents the window extension’s 17 controls under Optics, Surface, Color, and Capture. The macOS window requests Screen Recording access for desktop refraction and uses AppKit blur while waiting.
 
 Platform shape:
 
@@ -42,7 +42,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha04")
+    implementation("io.github.sdfgsdfgd:true-liquid:0.1.0-alpha05")
 }
 ```
 

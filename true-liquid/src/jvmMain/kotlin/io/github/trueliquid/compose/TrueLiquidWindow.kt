@@ -163,34 +163,59 @@ fun ComposeWindow.applyTrueLiquid(style: TrueLiquidStyle) {
     }
 }
 
-/** Named controls for the window material. CaptureShader renders the optical parameters against the desktop. */
+/**
+ * Applies named controls to a transparent, undecorated window. On macOS, [TrueLiquidMode.CaptureShader]
+ * refracts the desktop. The default [TrueLiquidMode.NativeGlass] uses the AppKit material.
+ *
+ * - **Optics** — [refraction], [curve] (curvature), [dispersion], [depth].
+ * - **Surface** — [frost], [blur], [edge] (rim light), [cornerRadius] in points, [innerShadow], [outerShadow].
+ * - **Color** — [glassAlpha] (glass mix), [tintAlpha], [saturation], [contrast], [luminanceClamp].
+ * - **Capture** — [captureScale] (`0.25..1` of backing resolution), [fps] (`15..120` frames per second).
+ *
+ * Use [TrueLiquidStyle] to share a preset across windows.
+ */
 @Composable
 fun ComposeWindow.applyTrueLiquid(
+    /* Renderer */
     mode: TrueLiquidMode = windowStyle.mode,
+
+    /* Color */
     glassAlpha: Float = windowStyle.glassAlpha,
     tintAlpha: Float = windowStyle.tintAlpha,
+
+    /* Optics */
     refraction: Float = windowStyle.refraction,
     curve: Float = windowStyle.curve,
     dispersion: Float = windowStyle.dispersion,
     depth: Float = windowStyle.depth,
+
+    /* Surface */
     frost: Float = windowStyle.frost,
     blur: Float = windowStyle.blur,
     edge: Float = windowStyle.edge,
     innerShadow: Float = windowStyle.innerShadow,
     outerShadow: Float = windowStyle.outerShadow,
+
+    /* Color · grading */
     saturation: Float = windowStyle.saturation,
     contrast: Float = windowStyle.contrast,
     luminanceClamp: Float = windowStyle.luminanceClamp,
+
+    /* Surface · shape */
     cornerRadius: Float = windowStyle.cornerRadius,
+
+    /* Capture */
     captureScale: Float = windowStyle.captureScale,
     fps: Int = windowStyle.fps,
 ) = applyTrueLiquid(
     TrueLiquidStyle(
-        mode = mode, glassAlpha = glassAlpha, tintAlpha = tintAlpha,
+        mode = mode,
         refraction = refraction, curve = curve, dispersion = dispersion, depth = depth,
-        frost = frost, blur = blur, edge = edge, innerShadow = innerShadow, outerShadow = outerShadow,
-        saturation = saturation, contrast = contrast, luminanceClamp = luminanceClamp,
-        cornerRadius = cornerRadius, captureScale = captureScale, fps = fps,
+        frost = frost, blur = blur, edge = edge, cornerRadius = cornerRadius,
+        innerShadow = innerShadow, outerShadow = outerShadow,
+        glassAlpha = glassAlpha, tintAlpha = tintAlpha, saturation = saturation,
+        contrast = contrast, luminanceClamp = luminanceClamp,
+        captureScale = captureScale, fps = fps,
     )
 )
 
